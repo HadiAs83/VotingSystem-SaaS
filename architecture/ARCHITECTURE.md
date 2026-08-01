@@ -1,12 +1,12 @@
-# معماری میکروسرویس سامانه رأی‌گیری
+# Microservices Architecture — Electronic Voting System
 
-## نمای کلی
+## Overview
 
-این سیستم از ۵ سرویس مستقل + یک فرانت‌اند تشکیل شده که هرکدام مسئولیت واحدی دارند و تنها از طریق HTTP با هم در ارتباط‌اند.
+The system consists of 5 independent services plus a frontend, each with a single, well-defined responsibility. Services communicate exclusively over HTTP.
 
 ```mermaid
 flowchart TB
-    subgraph Client["مرورگر کاربر"]
+    subgraph Client["User Browser"]
         FE["Frontend (React + Vite)\nNginx :80"]
     end
 
@@ -14,14 +14,14 @@ flowchart TB
         GW["Express + express-http-proxy\nRate limiting"]
     end
 
-    subgraph Services["میکروسرویس‌ها"]
-        AUTH["auth-service :4001\nثبت‌نام / ورود / JWT"]
-        CAND["candidate-service :4002\nمدیریت نامزدها"]
-        VOTE["voting-service :4003\nثبت رأی + جلوگیری از رأی مکرر"]
-        RES["results-service :4004\nجمع‌بندی نتایج"]
+    subgraph Services["Microservices"]
+        AUTH["auth-service :4001\nRegistration / Login / JWT"]
+        CAND["candidate-service :4002\nCandidate management"]
+        VOTE["voting-service :4003\nVote casting + duplicate-vote prevention"]
+        RES["results-service :4004\nResult aggregation"]
     end
 
-    subgraph Data["ذخیره‌سازی (هر سرویس، دیتابیس خودش)"]
+    subgraph Data["Storage (each service owns its own database)"]
         DB1[(auth.json)]
         DB2[(candidates.json)]
         DB3[(votes.json)]
@@ -33,59 +33,70 @@ flowchart TB
     GW -->|"/api/votes/*"| VOTE
     GW -->|"/api/results"| RES
 
-    VOTE -->|"اعتبارسنجی نامزد"| CAND
-    VOTE -->|"علامت‌گذاری رأی‌دهنده"| AUTH
-    RES -->|"دریافت تعرفه"| VOTE
-    RES -->|"دریافت اسامی"| CAND
+    VOTE -->|"Candidate validation"| CAND
+    VOTE -->|"Mark voter as voted"| AUTH
+    RES -->|"Fetch tally"| VOTE
+    RES -->|"Fetch names"| CAND
 
     AUTH --- DB1
     CAND --- DB2
     VOTE --- DB3
 ```
 
-## اصول طراحی
+## Design Principles
 
-### ۱. جداسازی مسئولیت‌ها (Single Responsibility)
-هر سرویس فقط یک حوزه‌ی کاری دارد:
+### 1. Single Responsibility
 
-| سرویس | مسئولیت | پورت |
+Each service is scoped to exactly one functional domain:
+
+| Service | Responsibility | Port |
 |---|---|---|
-| `api-gateway` | تک نقطه‌ی ورودی، مسیریابی، محدودسازی نرخ درخواست | 4000 |
-| `auth-service` | ثبت‌نام، ورود، صدور و اعتبارسنجی JWT | 4001 |
-| `candidate-service` | فهرست نامزدها، افزودن/حذف (فقط مدیر) | 4002 |
-| `voting-service` | ثبت رأی، جلوگیری از رأی مکرر، حفظ رازداری رأی | 4003 |
-| `results-service` | تجمیع نتایج از voting-service و candidate-service | 4004 |
+| `api-gateway` | Single entry point, request routing, rate limiting | 4000 |
+| `auth-service` | Registration, login, JWT issuance and validation | 4001 |
+| `candidate-service` | Candidate listing, add/remove (admin-only) | 4002 |
+| `voting-service` | Vote casting, duplicate-vote prevention, ballot secrecy | 4003 |
+| `results-service` | Aggregating results from voting-service and candidate-service | 4004 |
 
-### ۲. دیتابیس مستقل برای هر سرویس (Database per Service)
-هر سرویس فایل داده‌ی خودش را دارد (`auth.json`, `candidates.json`, `votes.json`) و هیچ سرویسی مستقیماً به داده‌ی سرویس دیگر دسترسی ندارد؛ ارتباط فقط از طریق API انجام می‌شود. در نسخه‌ی تولیدی، این فایل‌های JSON باید با دیتابیس واقعی (مثلاً PostgreSQL برای auth، و یک فروشگاه رویداد/صف برای voting) جایگزین شوند.
+### 2. Database per Service
 
-### ۳. رازداری رأی (Ballot Secrecy)
-`voting-service` دو ساختار داده‌ی کاملاً جدا نگه می‌دارد:
-- `votedUserIds`: فقط مشخص می‌کند *چه کسی* رأی داده (برای جلوگیری از رأی مکرر)
-- `ballots`: فقط شامل *به چه کسی* رأی داده شده، بدون هیچ ارجاعی به هویت رأی‌دهنده
+Each service owns its own data file (`auth.json`, `candidates.json`, `votes.json`), and no service accesses another service's data directly — all interaction happens through the API layer. In a production version, these JSON files should be replaced with a real database (e.g., PostgreSQL for auth, and an event store/queue for voting).
 
-این دو مجموعه هرگز به هم متصل (join) نمی‌شوند، و همین موضوع محرمانگی رأی را تضمین می‌کند.
+### 3. Ballot Secrecy
 
-### ۴. ارتباط بین سرویسی (Service-to-Service)
-سرویس‌ها از طریق HTTP ساده با هم صحبت می‌کنند:
-- `voting-service` نامزد را از `candidate-service` اعتبارسنجی می‌کند.
-- `voting-service` پس از ثبت رأی، به‌صورت غیرمسدودکننده (best-effort) به `auth-service` اطلاع می‌دهد که کاربر رأی داده.
-- `results-service` هم‌زمان از `candidate-service` (اسامی) و `voting-service` (تعداد آرا) داده می‌گیرد و ترکیب می‌کند.
+`voting-service` maintains two fully separate data structures:
 
-ارتباطات داخلی (مثل `/internal/tally` یا `/internal/mark-voted`) با یک هدر مخفی (`x-internal-key`) محافظت می‌شوند تا از فراخوانی مستقیم و ناخواسته از بیرون جلوگیری شود. در تولید واقعی، این باید با mTLS یا شبکه‌ی خصوصی (VPC) جایگزین/تقویت شود.
+- `votedUserIds`: records only *who* has voted (to prevent duplicate voting)
+- `ballots`: records only *who was voted for*, with no reference to the voter's identity
 
-### ۵. API Gateway
-فرانت‌اند فقط با `api-gateway` صحبت می‌کند و از وجود سرویس‌های داخلی بی‌اطلاع است. Gateway:
-- درخواست‌ها را بر اساس مسیر (`/api/auth`, `/api/candidates`, `/api/votes`, `/api/results`) به سرویس درست هدایت می‌کند.
-- نرخ درخواست را محدود می‌کند (به‌ویژه مسیر رأی‌گیری، برای جلوگیری از حملات brute-force).
-- یک health-check تجمیعی (`/health/full`) برای پایش وضعیت کل سیستم فراهم می‌کند.
+These two sets are never joined, which guarantees ballot secrecy.
 
-### ۶. مقیاس‌پذیری مستقل
-چون هر سرویس مستقل است، می‌توان مثلاً در روز رأی‌گیری فقط `voting-service` و `results-service` را با replica بیشتری اجرا کرد، بدون آنکه لازم باشد کل سیستم را مقیاس داد.
+### 4. Inter-Service Communication
 
-## نقاط ضعف شناخته‌شده (برای شفافیت)
-این پروژه یک **نمونه‌ی آموزشی/دمو** از معماری میکروسرویس است، نه یک سامانه‌ی رأی‌گیری آماده‌ی تولید در مقیاس ملی. قبل از استفاده‌ی واقعی حتماً باید:
-- ذخیره‌سازی JSON با دیتابیس تراکنشی واقعی جایگزین شود.
-- ارتباطات داخلی با mTLS/شبکه‌ی خصوصی ایمن شوند.
-- یک مکانیزم ثبت هویت واقعی (مثل احراز هویت دومرحله‌ای یا اتصال به سامانه‌ی ثبت احوال) جایگزین ثبت‌نام ساده با کد ملی/رمز شود.
-- ممیزی امنیتی و تست نفوذ مستقل انجام شود.
+Services communicate over plain HTTP:
+
+- `voting-service` validates the candidate by calling `candidate-service`.
+- After a vote is recorded, `voting-service` notifies `auth-service` on a best-effort, non-blocking basis that the user has voted.
+- `results-service` concurrently fetches data from `candidate-service` (names) and `voting-service` (vote counts) and combines them.
+
+Internal endpoints (e.g., `/internal/tally` or `/internal/mark-voted`) are protected with a shared secret header (`x-internal-key`) to prevent unintended direct calls from outside the system. In a true production environment, this should be replaced or reinforced with mTLS or a private network (VPC).
+
+### 5. API Gateway
+
+The frontend only ever talks to `api-gateway` and has no visibility into the internal services. The Gateway:
+
+- Routes requests to the correct service based on path (`/api/auth`, `/api/candidates`, `/api/votes`, `/api/results`).
+- Applies rate limiting (particularly on the voting endpoint, to mitigate brute-force attacks).
+- Exposes an aggregated health check (`/health/full`) for monitoring overall system status.
+
+### 6. Independent Scalability
+
+Because each service is independent, on election day, for instance, only `voting-service` and `results-service` need to be scaled with additional replicas — there is no need to scale the entire system.
+
+## Known Limitations (for transparency)
+
+This project is an **educational/demo implementation** of a microservices architecture, not a production-ready, national-scale voting system. Before any real-world use, the following must be addressed:
+
+- JSON storage must be replaced with a real transactional database.
+- Internal communication must be secured with mTLS or a private network.
+- The simple national-ID/password registration must be replaced with a genuine identity-verification mechanism (e.g., two-factor authentication or integration with a civil registry system).
+- An independent security audit and penetration test must be conducted.
