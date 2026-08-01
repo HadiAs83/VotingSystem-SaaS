@@ -1,0 +1,120 @@
+version: "3.9"
+
+# Shared secrets/config used across services. In production these MUST come
+# from a secrets manager (Vault, AWS Secrets Manager, Docker/K8s secrets),
+# never hardcoded like this .env-style default.
+x-shared-env: &shared-env
+  JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+  INTERNAL_KEY: ${INTERNAL_KEY:-internal-dev-key}
+
+services:
+  auth-service:
+    build: ./services/auth-service
+    environment:
+      <<: *shared-env
+      PORT: 4001
+      DB_PATH: /app/data/auth.json
+      ADMIN_NATIONAL_ID: ${ADMIN_NATIONAL_ID:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
+    volumes:
+      - auth-data:/app/data
+    networks: [voting-net]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4001/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  candidate-service:
+    build: ./services/candidate-service
+    environment:
+      <<: *shared-env
+      PORT: 4002
+      DB_PATH: /app/data/candidates.json
+    volumes:
+      - candidate-data:/app/data
+    networks: [voting-net]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4002/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  voting-service:
+    build: ./services/voting-service
+    environment:
+      <<: *shared-env
+      PORT: 4003
+      DB_PATH: /app/data/votes.json
+      CANDIDATE_SERVICE_URL: http://candidate-service:4002
+      AUTH_SERVICE_URL: http://auth-service:4001
+    volumes:
+      - voting-data:/app/data
+    depends_on:
+      candidate-service:
+        condition: service_healthy
+      auth-service:
+        condition: service_healthy
+    networks: [voting-net]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4003/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  results-service:
+    build: ./services/results-service
+    environment:
+      <<: *shared-env
+      PORT: 4004
+      CANDIDATE_SERVICE_URL: http://candidate-service:4002
+      VOTING_SERVICE_URL: http://voting-service:4003
+    depends_on:
+      candidate-service:
+        condition: service_healthy
+      voting-service:
+        condition: service_healthy
+    networks: [voting-net]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4004/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  api-gateway:
+    build: ./services/api-gateway
+    environment:
+      <<: *shared-env
+      PORT: 4000
+      AUTH_SERVICE_URL: http://auth-service:4001
+      CANDIDATE_SERVICE_URL: http://candidate-service:4002
+      VOTING_SERVICE_URL: http://voting-service:4003
+      RESULTS_SERVICE_URL: http://results-service:4004
+    ports:
+      - "4000:4000"
+    depends_on:
+      - auth-service
+      - candidate-service
+      - voting-service
+      - results-service
+    networks: [voting-net]
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:4000/api}
+    ports:
+      - "5173:80"
+    depends_on:
+      - api-gateway
+    networks: [voting-net]
+
+networks:
+  voting-net:
+    driver: bridge
+
+volumes:
+  auth-data:
+  candidate-data:
+  voting-data:

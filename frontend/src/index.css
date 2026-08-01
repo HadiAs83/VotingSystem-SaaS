@@ -1,0 +1,48 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body {
+  background-color: #f7f3e9;
+  font-family: 'Vazirmatn', sans-serif;
+  color: #22201b;
+}
+
+/* --- Signature element: the official ink stamp that lands on a cast ballot --- */
+@keyframes stamp-drop {
+  0% {
+    opacity: 0;
+    transform: scale(2.2) rotate(-24deg);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(0.92) rotate(-9deg);
+  }
+  75% {
+    transform: scale(1.06) rotate(-11deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(-10deg);
+  }
+}
+
+.stamp-animate {
+  animation: stamp-drop 480ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stamp-animate {
+    animation: none;
+    transform: rotate(-10deg);
+  }
+}
+
+/* Perforated ballot-stub edge */
+.perforated-edge {
+  background-image: radial-gradient(circle, #f7f3e9 3px, transparent 3px);
+  background-size: 14px 14px;
+  background-position: -2px -2px;
+  height: 8px;
+}
